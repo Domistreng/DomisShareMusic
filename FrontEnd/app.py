@@ -5,6 +5,7 @@ from devices import DevicesMixin
 from camera import CameraMixin
 from audio import AudioMixin
 from recording import RecordingMixin
+from network import NetworkMixin
 
 class RecordingApp(
     UIMixin,
@@ -12,6 +13,7 @@ class RecordingApp(
     CameraMixin,
     AudioMixin,
     RecordingMixin,
+    NetworkMixin,
     tk.Tk
 ):
     BG = "#f7f8fa"
@@ -57,6 +59,8 @@ class RecordingApp(
         
         self.meter_job = None
         self.build_ui()
+        
+        self.start_network()
         
         self.protocol("WM_DELETE_WINDOW", self.close)
         
