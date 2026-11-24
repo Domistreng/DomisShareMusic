@@ -24,11 +24,25 @@ class UIMixin:
                            highlightbackground=self.BORDER, highlightthickness=1)
         sidebar.grid(row=0, column=1, sticky="ns")
         sidebar.grid_propagate(False)
-        tk.Label(sidebar, text="Not connected", bg=self.BG,
-                 fg=self.INK, font=("Arial", 14)).pack(pady=(25, 12))
-        ttk.Button(sidebar, text="Connect", command=self.connect_info).pack()
-        tk.Label(sidebar, text="Networking not implemented", bg=self.BG,
-                 fg=self.MUTED, wraplength=175).pack(pady=12)
+        
+        self.code_var = tk.StringVar(value="----")
+        self.conn_var = tk.StringVar(value="Connecting to server...")
+        self.ping_var = tk.StringVar(value="Ping: --")
+        self.code_entry = tk.StringVar()
+
+        tk.Label(sidebar, text="Your code", bg=self.BG, fg=self.MUTED).pack(pady=(18, 0))
+        tk.Label(sidebar, textvariable=self.code_var, bg=self.BG, fg=self.INK,
+                font=("Consolas", 22, "bold")).pack()
+        tk.Label(sidebar, textvariable=self.conn_var, bg=self.BG, fg=self.INK,
+                font=("Arial", 11), wraplength=175).pack(pady=(10, 4))
+        tk.Entry(sidebar, textvariable=self.code_entry, justify="center",
+                width=12).pack(pady=4)
+        self.connect_button = ttk.Button(sidebar, text="Connect",
+                                        command=self.connect_clicked)
+        self.connect_button.pack()
+        tk.Label(sidebar, textvariable=self.ping_var, bg=self.BG, fg=self.INK,
+                font=("Arial", 14)).pack(pady=12)
+        
         tk.Frame(sidebar, height=1, bg=self.BORDER).pack(fill="x", padx=16, pady=25)
         tk.Label(sidebar, text="Selected recording", bg=self.BG,
                  fg=self.INK, font=("Arial", 12)).pack()
@@ -125,10 +139,10 @@ class UIMixin:
             self.record_canvas.create_rectangle(39, 39, 71, 71,
                                                  fill="white", outline="")
 
-    def connect_info(self):
-        messagebox.showinfo("Not implemented",
-                            "This version only captures locally. It does not connect "
-                            "to another user or transmit media.", parent=self)
+    def connect_clicked(self):
+        code = self.code_entry.get().strip()
+        if code:
+            self.request_connect(code)
 
     def choose_recording(self):
         initial = self.recordings_dir if self.recordings_dir.is_dir() else Path.home()

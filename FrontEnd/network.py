@@ -4,7 +4,7 @@ from aiortc import (RTCConfiguration, RTCIceServer, RTCPeerConnection,
 from websockets.asyncio.client import connect
 
 class NetworkMixin:
-    SERVER_URL = "ws://localhost:8765"          # change to your server address
+    SERVER_URL = "ws://5.161.204.169:8765"          # change to your server address
     ICE_SERVERS = [RTCIceServer(urls="stun:stun.l.google.com:19302")]
     PING_INTERVAL = 1.0
 

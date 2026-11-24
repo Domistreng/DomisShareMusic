@@ -10,6 +10,8 @@ PACKAGES = [
     "sounddevice",
     "numpy",
     "cv2-enumerate-cameras",
+    "websockets",
+    "aiortc"
 ]
 
 
@@ -43,13 +45,13 @@ def main():
 
     # Import checks do not open the camera, microphone, or a GUI window.
     run([python, "-c",
-         "import tkinter, cv2, PIL, sounddevice, numpy; "
+         "import tkinter, cv2, PIL, sounddevice, numpy, websockets, aiortc; "
          "from cv2_enumerate_cameras import enumerate_cameras; "
          "print('All required imports succeeded.')"])
 
     print("\nSetup complete.")
     print("Run your app with:")
-    print(f'  "{python}" "{project / "session_studio.py"}"')
+    print(f'  "{python}" "{project / "main.py"}"')
     if sys.platform == "win32":
         print("In PowerShell, prefix that command with &.")
     print("No activation is necessary when using this interpreter directly.")
