@@ -1,5 +1,9 @@
 import asyncio, json, secrets
-from websockets.asyncio.server import serve
+
+try:
+    from websockets.asyncio.server import serve
+except ImportError:
+    from websockets.server import serve
 
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 clients = {}   # code -> websocket
@@ -51,7 +55,7 @@ async def handler(ws):
                 await send(clients[peer], {"type": "peer_left"})
 
 async def main():
-    async with serve(handler, "0.0.0.0", 8765):
+    async with serve(handler, "domis.blue", 8765):
         print("Signaling server listening on port 8765")
         await asyncio.Future()
 
