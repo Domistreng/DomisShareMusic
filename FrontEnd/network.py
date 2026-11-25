@@ -1,10 +1,25 @@
-import asyncio, json, queue, threading, time
+import asyncio, json, logging, queue, threading, time
 from aiortc import (RTCConfiguration, RTCIceServer, RTCPeerConnection,
                     RTCSessionDescription)
-from websockets.asyncio.client import connect
+
+try:
+    from websockets.asyncio.client import connect
+except ImportError:
+    from websockets.client import connect
+
+DEBUG = True
+logging.basicConfig(level=logging.INFO)
+if DEBUG:
+    logging.getLogger("aioice").setLevel(logging.DEBUG)
+
+
+def log(*args):
+    if DEBUG:
+        print("[net]", *args, flush=True)
+
 
 class NetworkMixin:
-    SERVER_URL = "ws://localhost:8765"          # change to your server address
+    SERVER_URL = "ws://5.161.204.169:8765"      # change if your server moves
     ICE_SERVERS = [RTCIceServer(urls="stun:stun.l.google.com:19302")]
     PING_INTERVAL = 1.0
 
@@ -50,6 +65,8 @@ class NetworkMixin:
                 self.conn_var.set("Not connected")
                 self.ping_var.set("Ping: --")
                 self.connect_button.state(["!disabled"])
+            elif kind == "status":
+                self.status.set(value)
             elif kind == "error":
                 self.status.set(value)
             elif kind == "offline":
@@ -66,15 +83,21 @@ class NetworkMixin:
         while not self.closing:
             self.net_out = asyncio.Queue()
             try:
+                log("connecting to", self.SERVER_URL)
                 async with connect(self.SERVER_URL) as ws:
+                    log("server connection open")
                     tasks = [asyncio.create_task(c) for c in
                              (self._reader(ws), self._writer(ws), self._pinger())]
                     await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     for t in tasks:
                         t.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
-            except Exception:
-                pass
+                    results = await asyncio.gather(*tasks, return_exceptions=True)
+                    for r in results:
+                        if isinstance(r, Exception) and not isinstance(
+                                r, asyncio.CancelledError):
+                            log("task error:", repr(r))
+            except Exception as exc:
+                log("connection error:", repr(exc))
             await self._close_peer()
             self.net_events.put(("offline", None))
             await asyncio.sleep(2)
@@ -94,6 +117,7 @@ class NetworkMixin:
         async for raw in ws:
             msg = json.loads(raw)
             kind = msg.get("type")
+            log("server message:", kind)
             if kind == "registered":
                 self.net_events.put(("registered", msg["code"]))
             elif kind == "connected":
@@ -101,13 +125,16 @@ class NetworkMixin:
                 pc = self._new_peer()
                 self.net_events.put(("paired", msg["peer"]))
                 if msg.get("initiator"):
+                    log("creating offer")
                     self._attach(pc.createDataChannel("ping"))
                     await pc.setLocalDescription(await pc.createOffer())
                     await self._send_description(pc)
             elif kind == "signal":
                 pc, data = self.pc, msg.get("data") or {}
                 if pc is None or "sdp" not in data:
+                    log("ignoring signal (no peer connection or no sdp)")
                     continue
+                log("received", data["type"])
                 await pc.setRemoteDescription(
                     RTCSessionDescription(sdp=data["sdp"], type=data["type"]))
                 if data["type"] == "offer":
@@ -121,6 +148,7 @@ class NetworkMixin:
 
     async def _send_description(self, pc):
         d = pc.localDescription
+        log("sending", d.type)
         await self.net_out.put({"type": "signal",
                                 "data": {"sdp": d.sdp, "type": d.type}})
 
@@ -128,14 +156,26 @@ class NetworkMixin:
         pc = RTCPeerConnection(RTCConfiguration(iceServers=self.ICE_SERVERS))
         self.pc = pc
 
+        @pc.on("icegatheringstatechange")
+        def on_gather():
+            log("ICE gathering:", pc.iceGatheringState)
+
+        @pc.on("iceconnectionstatechange")
+        def on_ice():
+            log("ICE connection:", pc.iceConnectionState)
+            if pc is self.pc:
+                self.net_events.put(("status", f"ICE: {pc.iceConnectionState}"))
+
         @pc.on("connectionstatechange")
         def on_state():
+            log("connection state:", pc.connectionState)
             if pc is self.pc and pc.connectionState == "failed":
                 self.net_events.put(("error", "Direct connection failed (NAT)."))
                 self.net_events.put(("peer_left", None))
 
         @pc.on("datachannel")
         def on_datachannel(ch):
+            log("data channel received")
             self._attach(ch)
 
         return pc
@@ -145,10 +185,12 @@ class NetworkMixin:
 
         @ch.on("open")
         def on_open():
+            log("data channel open")
             self.net_events.put(("p2p_open", None))
 
         @ch.on("close")
         def on_close():
+            log("data channel closed")
             if ch is self.channel:
                 self.net_events.put(("peer_left", None))
 
