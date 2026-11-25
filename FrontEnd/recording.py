@@ -4,7 +4,12 @@ import time
 import wave
 from datetime import datetime
 from tkinter import messagebox
+
 import cv2
+
+from piece import VIDEO_FPS
+from playback import make_countin
+
 
 class RecordingMixin:
     def toggle_record(self):
@@ -13,7 +18,22 @@ class RecordingMixin:
         else:
             self.start_recording()
 
+    def write_video_frame(self, frame):
+        if not self.is_recording or self.video_writer is None:
+            return
+        target = int((time.monotonic() - self.record_t0) * VIDEO_FPS) + 1
+        while self.video_frames_written < target:
+            self.video_writer.write(frame)
+            self.video_frames_written += 1
+
     def start_recording(self):
+        if self.connected:
+            messagebox.showinfo("Solo mode only",
+                "Recording is only available when you are not connected to another user.",
+                parent=self)
+            return
+        if self.is_playing or self.play_pending:
+            return
         if self.audio_stream is None or not self.audio_stream.active or self.latest_frame is None:
             messagebox.showwarning("Devices not ready",
                 "Enable your camera and microphone and wait for the preview.", parent=self)
@@ -26,7 +46,7 @@ class RecordingMixin:
             height, width = self.latest_frame.shape[:2]
             self.video_writer = cv2.VideoWriter(
                 str(self.recording_base.with_suffix(".avi")),
-                cv2.VideoWriter_fourcc(*"MJPG"), 30.0, (width, height))
+                cv2.VideoWriter_fourcc(*"MJPG"), float(VIDEO_FPS), (width, height))
             if not self.video_writer.isOpened():
                 raise RuntimeError("Could not create video file with the MJPG codec.")
             wav_file = wave.open(str(self.recording_base.with_suffix(".wav")), "wb")
@@ -39,16 +59,22 @@ class RecordingMixin:
             self.audio_thread = threading.Thread(target=self.write_audio,
                 args=(self.audio_queue, wav_file), daemon=True)
             self.audio_thread.start()
-            self.started = time.monotonic()
+            self.countin_click = make_countin(self.sample_rate)
+            self.countin_pos = 0
+            self.video_frames_written = 0
+            self.record_t0 = time.monotonic()
+            self.started = self.record_t0
             self.is_recording = True
-            self.draw_record()
-            self.status.set("Recording locally: WAV audio and separate silent AVI video.")
+            self.refresh_primary()
+            self.play_countin_click()
+            self.status.set("Recording: four-beat count-in, then play. Saving WAV audio and AVI video.")
         except Exception as exc:
             if wav_file is not None:
                 wav_file.close()
             if self.video_writer is not None:
                 self.video_writer.release()
                 self.video_writer = None
+            self.countin_click = None
             messagebox.showerror("Recording failed to start", str(exc), parent=self)
 
     def write_audio(self, audio_queue, wav_file):
@@ -66,12 +92,15 @@ class RecordingMixin:
         if not self.is_recording:
             return
         stop_error = None
-        # Stop callbacks before finalizing the queue, so no samples follow the sentinel.
         try:
             if self.audio_stream is not None:
                 self.audio_stream.stop()
         except Exception as exc:
             stop_error = str(exc)
+        if self.latest_frame is not None:
+            self.write_video_frame(self.latest_frame)
+        self.stop_click()
+        self.countin_click = None
         self.is_recording = False
         if self.audio_thread is not None:
             while self.audio_thread.is_alive():
@@ -86,10 +115,9 @@ class RecordingMixin:
             self.video_writer.release()
             self.video_writer = None
         self.audio_queue = None
-        self.draw_record()
-        self.record_label.configure(text="Record")
         self.selected_recording = self.recording_base.with_suffix(".wav")
         self.file_label.configure(text=f"{self.selected_recording.name}\n\nVideo:\n{self.recording_base.name}.avi")
+        self.refresh_primary()
         if self.audio_error or stop_error:
             self.status.set(f"Stopped with an error; files may be incomplete: {self.audio_error or stop_error}")
         elif self.audio_overflow:

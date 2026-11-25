@@ -10,7 +10,7 @@ except ImportError:
 DEBUG = True
 logging.basicConfig(level=logging.INFO)
 if DEBUG:
-    logging.getLogger("aioice").setLevel(logging.DEBUG)
+    logging.getLogger("aioice").setLevel(logging.INFO)
 
 
 def log(*args):
@@ -19,7 +19,7 @@ def log(*args):
 
 
 class NetworkMixin:
-    SERVER_URL = "ws://5.161.204.169:8765"      # change if your server moves
+    SERVER_URL = "ws://5.161.204.169:8765"
     ICE_SERVERS = [RTCIceServer(urls="stun:stun.l.google.com:19302")]
     PING_INTERVAL = 1.0
 
@@ -30,8 +30,10 @@ class NetworkMixin:
         self.net_out = None
         self.pc = None
         self.channel = None
+        self.files_channel = None
         self.my_code = None
         self.peer_code = None
+        self.rtt_ms = None
         threading.Thread(target=lambda: asyncio.run(self._net_main()),
                          daemon=True).start()
         self.after(100, self.poll_network)
@@ -40,6 +42,27 @@ class NetworkMixin:
         if self.net_loop and self.net_out:
             msg = {"type": "connect", "code": code.strip().upper()}
             self.net_loop.call_soon_threadsafe(self.net_out.put_nowait, msg)
+
+    def send_control(self, msg):
+        loop = self.net_loop
+        if loop is not None:
+            loop.call_soon_threadsafe(self._send_control_now, msg)
+
+    def _send_control_now(self, msg):
+        ch = self.channel
+        if ch is not None and ch.readyState == "open":
+            ch.send(json.dumps(msg))
+
+    def set_connected(self, flag):
+        self.connected = flag
+        if flag:
+            if self.is_recording:
+                self.stop_recording()
+            self.conn_var.set(f"Connected to {self.peer_code}")
+        else:
+            if self.is_playing or self.play_pending:
+                self.stop_playback()
+        self.refresh_primary()
 
     def poll_network(self):
         if self.closing:
@@ -57,7 +80,7 @@ class NetworkMixin:
                 self.conn_var.set(f"Connecting to {value}...")
                 self.connect_button.state(["disabled"])
             elif kind == "p2p_open":
-                self.conn_var.set(f"Connected to {self.peer_code}")
+                self.set_connected(True)
             elif kind == "ping":
                 self.ping_var.set(f"Ping: {value:.0f} ms")
             elif kind == "peer_left":
@@ -65,6 +88,7 @@ class NetworkMixin:
                 self.conn_var.set("Not connected")
                 self.ping_var.set("Ping: --")
                 self.connect_button.state(["!disabled"])
+                self.set_connected(False)
             elif kind == "status":
                 self.status.set(value)
             elif kind == "error":
@@ -75,6 +99,43 @@ class NetworkMixin:
                 self.conn_var.set("Server offline")
                 self.ping_var.set("Ping: --")
                 self.connect_button.state(["!disabled"])
+                self.set_connected(False)
+            elif kind == "xfer":
+                text, fraction = value
+                self.transfer_var.set(text)
+                self.transfer_bar["value"] = fraction * 100
+            elif kind == "xfer_done":
+                self.transfer_busy = False
+                self.transfer_var.set(value)
+                self.transfer_bar["value"] = 100
+                self.status.set(value)
+                self.refresh_primary()
+            elif kind == "xfer_error":
+                self.transfer_busy = False
+                self.transfer_var.set(value)
+                self.status.set(value)
+                self.refresh_primary()
+            elif kind == "rx_reset":
+                self.received_audio = None
+                self.received_video = None
+                self.received_var.set("Receiving the other user's recording...")
+            elif kind == "rx_file":
+                role, path = value
+                if role == "audio":
+                    self.received_audio = path
+                else:
+                    self.received_video = path
+            elif kind == "rx_done":
+                self.transfer_var.set("Received.")
+                self.transfer_bar["value"] = 100
+                self.received_var.set("Received: other user's recording is ready")
+                self.status.set("Received the other user's recording. Press Play.")
+                self.refresh_primary()
+            elif kind == "remote_play":
+                self.on_remote_play(value)
+            elif kind == "remote_stop":
+                if self.is_playing or self.play_pending:
+                    self.stop_playback(message="The other user stopped playback.")
         self.after(100, self.poll_network)
 
     # ---------- network thread ----------
@@ -127,12 +188,12 @@ class NetworkMixin:
                 if msg.get("initiator"):
                     log("creating offer")
                     self._attach(pc.createDataChannel("ping"))
+                    self._attach(pc.createDataChannel("files"))
                     await pc.setLocalDescription(await pc.createOffer())
                     await self._send_description(pc)
             elif kind == "signal":
                 pc, data = self.pc, msg.get("data") or {}
                 if pc is None or "sdp" not in data:
-                    log("ignoring signal (no peer connection or no sdp)")
                     continue
                 log("received", data["type"])
                 await pc.setRemoteDescription(
@@ -156,10 +217,6 @@ class NetworkMixin:
         pc = RTCPeerConnection(RTCConfiguration(iceServers=self.ICE_SERVERS))
         self.pc = pc
 
-        @pc.on("icegatheringstatechange")
-        def on_gather():
-            log("ICE gathering:", pc.iceGatheringState)
-
         @pc.on("iceconnectionstatechange")
         def on_ice():
             log("ICE connection:", pc.iceConnectionState)
@@ -175,40 +232,68 @@ class NetworkMixin:
 
         @pc.on("datachannel")
         def on_datachannel(ch):
-            log("data channel received")
+            log("data channel received:", ch.label)
             self._attach(ch)
 
         return pc
 
     def _attach(self, ch):
-        self.channel = ch
+        if ch.label == "files":
+            self.files_channel = ch
+            self._attach_files(ch)
+        else:
+            self.channel = ch
+            self._attach_control(ch)
 
+    def _attach_files(self, ch):
+        @ch.on("message")
+        def on_message(raw):
+            try:
+                self.handle_file_message(raw)
+            except Exception as exc:
+                log("file receive error:", repr(exc))
+                self.net_events.put(("xfer_error", f"Receive failed: {exc}"))
+
+        @ch.on("close")
+        def on_close():
+            self.rx_close()
+
+    def _attach_control(self, ch):
         @ch.on("open")
         def on_open():
-            log("data channel open")
+            log("control channel open")
             self.net_events.put(("p2p_open", None))
 
         @ch.on("close")
         def on_close():
-            log("data channel closed")
+            log("control channel closed")
             if ch is self.channel:
                 self.net_events.put(("peer_left", None))
 
         @ch.on("message")
         def on_message(raw):
+            if isinstance(raw, bytes):
+                return
             msg = json.loads(raw)
-            if msg.get("type") == "ping":
+            kind = msg.get("type")
+            if kind == "ping":
                 ch.send(json.dumps({"type": "pong", "t": msg["t"]}))
-            elif msg.get("type") == "pong":
+            elif kind == "pong":
                 rtt = (time.perf_counter() - msg["t"]) * 1000
+                self.rtt_ms = rtt if self.rtt_ms is None else 0.8 * self.rtt_ms + 0.2 * rtt
                 self.net_events.put(("ping", rtt))
+            elif kind == "play":
+                self.net_events.put(("remote_play", msg.get("lead", 0.6)))
+            elif kind == "stop":
+                self.net_events.put(("remote_stop", None))
 
         if ch.readyState == "open":
             self.net_events.put(("p2p_open", None))
 
     async def _close_peer(self):
         pc = self.pc
-        self.pc = self.channel = None
+        self.pc = self.channel = self.files_channel = None
+        self.rx_close()
         if pc is not None:
             try:
                 await pc.close()
