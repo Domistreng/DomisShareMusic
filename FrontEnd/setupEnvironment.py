@@ -11,7 +11,8 @@ PACKAGES = [
     "numpy",
     "cv2-enumerate-cameras",
     "websockets",
-    "aiortc"
+    "aiortc",
+    "matplotlib"
 ]
 
 
