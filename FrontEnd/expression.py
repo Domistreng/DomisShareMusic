@@ -68,24 +68,31 @@ def extract_features(x):
 
 
 class OnlineAligner:
-    """Incremental banded DTW. push() one live chroma frame at a time."""
+    """Incremental banded DTW. push() one live chroma frame at a time.
+
+    During the first `lock_frames` live frames the estimated position is
+    slaved 1:1 to the live clock (tempo ratio exactly 1.0), because the
+    count-in region has no live musical signal to align against. After the
+    lock, normal DTW tracking resumes from the correct position.
+    """
 
     def __init__(self, ref_chroma, ref_rms, band=120, pen=0.02,
-                 step_min=0.6, step_max=1.4, ratio_win=90):
+                 step_min=0.6, step_max=1.4, ratio_win=90, lock_frames=0):
         self.refC = ref_chroma
         self.refR = ref_rms
         self.band = band
         self.pen = pen
         self.step_min, self.step_max = step_min, step_max
         self.ratio_win = ratio_win
-        self.buf = []          # live chroma frames (windowed)
+        self.lock_frames = lock_frames
+        self.buf = []
         self.buf_rms = []
-        self.t0 = 0            # global live-frame index of buf[0]
-        self.t = 0             # live frames received
-        self.s = 0             # ref index of window row 0
-        self.D = None          # DP costs, shape (rows, len(buf))
+        self.t0 = 0
+        self.t = 0
+        self.s = 0
+        self.D = None
         self.need_recompute = True
-        self.hist_j = []       # estimated ref position per live frame
+        self.hist_j = []
         self.tempo = 1.0
         self.gain_db = 0.0
 
@@ -134,6 +141,12 @@ class OnlineAligner:
             self._recompute()
         else:
             self._push_column(chroma)
+        if t < self.lock_frames:
+            # count-in lock: no live signal yet, both timelines advance 1:1
+            j_new = self.hist_j[-1] + 1.0 if self.hist_j else 0.0
+            self.hist_j.append(j_new)
+            self._maybe_slide(j_new)
+            return {"t": t, "j": j_new, "tempo": 1.0, "gain_db": 0.0}
         raw = self.s + int(np.argmin(self.D[:, -1]))
         if self.hist_j:
             step = min(max(raw - self.hist_j[-1], self.step_min), self.step_max)
@@ -151,6 +164,10 @@ class OnlineAligner:
         db = 20.0 * np.log10((rms + 1e-9) / (self.refR[jr] + 1e-9))
         db = float(np.clip(db, -20.0, 20.0))
         self.gain_db = 0.85 * self.gain_db + 0.15 * db
+        self._maybe_slide(j_new)
+        return {"t": t, "j": j_new, "tempo": self.tempo, "gain_db": self.gain_db}
+
+    def _maybe_slide(self, j_new):
         col = j_new - self.s
         if col > 0.75 * self.band or (col < 0.15 * self.band and self.s > 0):
             keep = self.band // 2
@@ -162,7 +179,6 @@ class OnlineAligner:
                 self.s = int(max(0, min(round(j_new) - 0.4 * self.band,
                                         len(self.refC) - self.band)))
                 self.need_recompute = True
-        return {"t": t, "j": j_new, "tempo": self.tempo, "gain_db": self.gain_db}
 
 
 def analyze_offline(ref, sr_ref, live, sr_live):

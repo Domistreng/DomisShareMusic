@@ -5,19 +5,31 @@ sounddevice callback. It emits {"tempo", "gain_db"} dicts at ~5 Hz:
   send(msg)  -- handed to the network control channel
   emit(msg)  -- handed to the UI event queue
 FollowMixin glues this into RecordingApp.
+
+Count-in lock: for the first LOCK_MARGIN_S seconds after the piece's
+count-in, the live stream is silent (the musicians are listening to the
+click), so alignment is slaved 1:1 and exactly tempo=1.0 / gain=0 dB is
+reported.
 """
 import threading
 import queue
 import numpy as np
 
+from piece import BPM, COUNT_IN_BEATS
 from expression import (FS, HOP, NFFT, WIN, _pc_matrix, OnlineAligner,
                         extract_features, resample, load_wav)
 
+LOCK_MARGIN_S = 1.0
+
 
 class LiveFollower(threading.Thread):
-    def __init__(self, ref_chroma, ref_rms, mic_sr, send, emit, every=8):
+    def __init__(self, ref_chroma, ref_rms, mic_sr, send, emit, every=8,
+                 lock_seconds=None):
         super().__init__(daemon=True)
-        self.al = OnlineAligner(ref_chroma, ref_rms)
+        if lock_seconds is None:
+            lock_seconds = COUNT_IN_BEATS * 60.0 / BPM + LOCK_MARGIN_S
+        self.lock_frames = int(lock_seconds * FS / HOP)
+        self.al = OnlineAligner(ref_chroma, ref_rms, lock_frames=self.lock_frames)
         self.ratio = float(mic_sr) / FS      # mic samples per FS sample
         self.send = send                     # callable(dict) -> network
         self.emit = emit                     # callable(dict) -> UI event queue
@@ -80,8 +92,11 @@ class LiveFollower(threading.Thread):
                 self.fs_buf = self.fs_buf[HOP:]
                 self.frames += 1
                 if self.frames % self.every == 0:
-                    msg = {"tempo": float(out["tempo"]),
-                           "gain_db": float(out["gain_db"])}
+                    if self.frames <= self.lock_frames:
+                        msg = {"tempo": 1.0, "gain_db": 0.0}
+                    else:
+                        msg = {"tempo": float(out["tempo"]),
+                               "gain_db": float(out["gain_db"])}
                     self.send(msg)
                     self.emit(msg)
 
@@ -91,6 +106,9 @@ class FollowMixin:
     def prepare_expression_reference(self):
         wav = getattr(self, "selected_recording", None)
         if wav is None:
+            return
+        wav = wav if wav.suffix.lower() == ".wav" else wav.with_suffix(".wav")
+        if not wav.is_file():
             return
         self.expr_ready = False
         threading.Thread(target=self._expr_prep, args=(wav,), daemon=True).start()
