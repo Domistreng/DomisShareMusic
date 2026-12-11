@@ -103,6 +103,8 @@ class RecordingApp(
         self.follower = None
         self.expr_ready = False
         self.expr_ref = None
+        
+        self.ghost = None
 
         self.meter_job = None
         self.build_ui()

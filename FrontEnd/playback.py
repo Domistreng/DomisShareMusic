@@ -7,6 +7,7 @@ import sounddevice as sd
 from PIL import Image, ImageTk
 
 from piece import BPM, COUNT_IN_BEATS, VIDEO_FPS, PLAY_LEAD_S
+from stretch import GhostPlayer
 
 
 def make_countin(sample_rate):
@@ -97,6 +98,15 @@ class PlaybackMixin:
                                finished_callback=self.playback_finished)
 
     def playback_callback(self, outdata, frames, timing, status):
+        ghost = self.ghost
+        if ghost is not None:
+            blk = ghost.read(frames)
+            outdata[:, 0] = (np.clip(blk, -1.0, 1.0) * 32767).astype(np.int16)
+            self.play_pos = int(ghost.pos)
+            if ghost.finished():
+                raise sd.CallbackStop
+            return
+        # legacy flat-rate path (used only if the ghost engine did not start)
         audio = self.play_audio
         start = self.play_pos
         chunk = audio[start:start + frames]
@@ -110,6 +120,11 @@ class PlaybackMixin:
 
     def playback_finished(self):
         self.play_done = True
+
+    def apply_remote_expression(self, tempo, db):
+        ghost = self.ghost
+        if ghost is not None:
+            ghost.set_remote(tempo, db)
 
     def start_playback(self):
         if not self.play_pending or self.is_playing:
@@ -133,6 +148,8 @@ class PlaybackMixin:
                 self.play_audio = self._resample(data, sr, out_sr)
                 self.play_sr = out_sr
                 self.play_stream = self._open_output(out_sr)
+            self.ghost = (GhostPlayer(self.play_audio, self.play_sr)
+                          if len(self.play_audio) > 8192 else None)
             cap = None
             if self.received_video is not None:
                 cap = cv2.VideoCapture(str(self.received_video))
@@ -140,7 +157,7 @@ class PlaybackMixin:
                     cap.release()
                     cap = None
             self.play_cap = cap
-            self.play_fps = (cap.get(cv2.CAP_PROP_FPS) if cap is not None else 0) or VIDEO_FPS
+            self.play_fps = cap.get(cv2.CAP_PROP_FPS) if cap is not None else 0 or VIDEO_FPS
             self.play_vid_idx = -1
             self.is_playing = True
             self.play_stream.start()
@@ -172,10 +189,8 @@ class PlaybackMixin:
         if target <= self.play_vid_idx:
             return
         ok = True
-        while self.play_vid_idx < target:
+        while self.play_vid_idx < target and ok:
             ok = cap.grab()
-            if not ok:
-                break
             self.play_vid_idx += 1
         if not ok:
             return
@@ -186,13 +201,11 @@ class PlaybackMixin:
         h = max(1, self.stage.winfo_height())
         image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         scale = min(w / image.width, h / image.height)
-        image = image.resize((max(1, int(image.width * scale)),
-                              max(1, int(image.height * scale))))
+        image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))))
         self.stage_image = ImageTk.PhotoImage(image)
         self.stage.delete("placeholder")
         self.stage.delete("video")
-        self.stage.create_image(w // 2, h // 2, image=self.stage_image,
-                                anchor="center", tags="video")
+        self.stage.create_image(w // 2, h // 2, image=self.stage_image, anchor="center", tags="video")
         self.video_visible = True
 
     def stop_playback(self, notify=False, message=None):
@@ -211,6 +224,7 @@ class PlaybackMixin:
                 stream.close()
             except Exception:
                 pass
+        self.ghost = None
         self.play_audio = None
         cap = self.play_cap
         self.play_cap = None

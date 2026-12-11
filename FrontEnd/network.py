@@ -146,6 +146,7 @@ class NetworkMixin:
             elif kind == "remote_expr":
                 tempo, db = value
                 self.remote_expr_var.set(f"Partner: {tempo:.3f}x  {db:+.1f} dB")
+                self.apply_remote_expression(tempo, db)
         self.after(100, self.poll_network)
 
     # ---------- network thread ----------
