@@ -9,6 +9,7 @@ from recording import RecordingMixin
 from playback import PlaybackMixin
 from transfer import TransferMixin
 from network import NetworkMixin
+from follow import FollowMixin
 
 
 class RecordingApp(
@@ -20,6 +21,7 @@ class RecordingApp(
     PlaybackMixin,
     TransferMixin,
     NetworkMixin,
+    FollowMixin,
     tk.Tk
 ):
     BG = "#f7f8fa"
@@ -96,6 +98,11 @@ class RecordingApp(
         self.rx_size = 0
         self.rx_got = 0
         self.rx_reported = 0
+        
+        # expression following
+        self.follower = None
+        self.expr_ready = False
+        self.expr_ref = None
 
         self.meter_job = None
         self.build_ui()

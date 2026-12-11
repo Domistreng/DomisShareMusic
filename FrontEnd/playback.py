@@ -146,6 +146,9 @@ class PlaybackMixin:
             self.play_stream.start()
             self.refresh_primary()
             self.status.set("Playing the other user's recording.")
+            if not self.expr_ready:
+                self.prepare_expression_reference()
+            self.start_follower()
             self.play_job = self.after(15, self.playback_tick)
         except Exception as exc:
             self.stop_playback()
@@ -196,6 +199,7 @@ class PlaybackMixin:
         was_active = self.is_playing or self.play_pending
         self.play_pending = False
         self.is_playing = False
+        self.stop_follower()
         if self.play_job is not None:
             self.after_cancel(self.play_job)
             self.play_job = None

@@ -118,6 +118,7 @@ class RecordingMixin:
         self.selected_recording = self.recording_base.with_suffix(".wav")
         self.file_label.configure(text=f"{self.selected_recording.name}\n\nVideo:\n{self.recording_base.name}.avi")
         self.refresh_primary()
+        self.prepare_expression_reference()
         if self.audio_error or stop_error:
             self.status.set(f"Stopped with an error; files may be incomplete: {self.audio_error or stop_error}")
         elif self.audio_overflow:

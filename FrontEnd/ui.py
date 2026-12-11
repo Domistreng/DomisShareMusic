@@ -31,6 +31,13 @@ class UIMixin:
         self.code_entry = tk.StringVar()
         self.transfer_var = tk.StringVar(value="")
         self.received_var = tk.StringVar(value="Received: nothing yet")
+        
+        tk.Frame(sidebar, height=1, bg=self.BORDER).pack(fill="x", padx=16, pady=8)
+        tk.Label(sidebar, text="Live expression", bg=self.BG, fg=self.INK, font=("Arial", 11)).pack()
+        self.local_expr_var = tk.StringVar(value="You: --")
+        self.remote_expr_var = tk.StringVar(value="Partner: --")
+        tk.Label(sidebar, textvariable=self.local_expr_var, bg=self.BG, fg=self.MUTED, font=("Consolas", 10)).pack()
+        tk.Label(sidebar, textvariable=self.remote_expr_var, bg=self.BG, fg=self.MUTED, font=("Consolas", 10)).pack()
 
         tk.Label(sidebar, text="Your code", bg=self.BG, fg=self.MUTED).pack(pady=(10, 0))
         tk.Label(sidebar, textvariable=self.code_var, bg=self.BG, fg=self.INK,
@@ -190,3 +197,4 @@ class UIMixin:
             self.file_label.configure(text=self.selected_recording.name)
             self.status.set(f"Selected: {self.selected_recording.name}.")
             self.refresh_primary()
+            self.prepare_expression_reference()

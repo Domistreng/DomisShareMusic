@@ -25,6 +25,9 @@ class AudioMixin:
                 self.audio_queue.put_nowait(block)
             except queue.Full:
                 self.audio_overflow = True
+        f = self.follower
+        if f is not None and self.is_playing and not self.is_recording:
+            f.feed(indata[:, 0].copy())
 
     def update_mic_meter(self):
         self.mic_meter["value"] = min(100, self.mic_level * 400)

@@ -136,6 +136,16 @@ class NetworkMixin:
             elif kind == "remote_stop":
                 if self.is_playing or self.play_pending:
                     self.stop_playback(message="The other user stopped playback.")
+                    
+            elif kind == "features_ready":
+                if self.is_playing:
+                    self.start_follower()
+            elif kind == "local_expr":
+                tempo, db = value
+                self.local_expr_var.set(f"You: {tempo:.3f}x  {db:+.1f} dB")
+            elif kind == "remote_expr":
+                tempo, db = value
+                self.remote_expr_var.set(f"Partner: {tempo:.3f}x  {db:+.1f} dB")
         self.after(100, self.poll_network)
 
     # ---------- network thread ----------
@@ -286,6 +296,8 @@ class NetworkMixin:
                 self.net_events.put(("remote_play", msg.get("lead", 0.6)))
             elif kind == "stop":
                 self.net_events.put(("remote_stop", None))
+            elif kind == 'expr':
+                self.net_events.put(("remote_expr", (float(msg.get("tempo", 1.0)), float(msg.get("gain_db", 0.0)))))
 
         if ch.readyState == "open":
             self.net_events.put(("p2p_open", None))
