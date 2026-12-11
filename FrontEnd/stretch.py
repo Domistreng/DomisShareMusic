@@ -6,9 +6,10 @@ from the partner's OnlineAligner. Source position advances at the smoothed
 tempo ratio, so the take follows the partner's live phrasing while grains
 are overlap-added at correlation-aligned offsets (pitch preserved).
 
-Damping for mutual following: dead-zones, clamps, slew limits, and a
-baseline that calibrates out constant tracking/mic-level offsets using the
-seconds right after the count-in, then adapts slowly.
+Damping for mutual following: dead-zones, clamps, slew limits. Gain also
+learns a constant session offset (mic level mismatch) right after the
+count-in; tempo is NOT baselined -- a sustained tempo change is an
+intentional musical choice and the ghost must follow it, not erase it.
 """
 import numpy as np
 
@@ -21,7 +22,7 @@ class GhostPlayer:
         self.H = win // 2                     # synthesis hop (50% overlap)
         self.S = search
         ang = 0.5 * np.pi * np.linspace(0.0, 1.0, self.H, endpoint=False)
-        self.ramp_up = np.sin(ang)          # equal-power crossfade
+        self.ramp_up = np.sin(ang)            # equal-power crossfade
         self.ramp_dn = np.cos(ang)
         self.pos = 0.0                        # analysis position (samples)
         self.prev = None                      # previous grain (W,)
@@ -34,17 +35,20 @@ class GhostPlayer:
         self.g = 1.0
         self.g_t = 1.0
         self.g_prev = 1.0
-        # baseline calibration (constant offset removal)
+        # gain baseline calibration (constant offset removal)
         self.ema_db = 0.0
-        self.ema_r = 1.0
         self.n_remote = 0
 
     # ---------- UI thread ----------
     def set_remote(self, tempo, gain_db):
         tempo = float(np.clip(tempo, 0.5, 2.0))
         gain_db = float(np.clip(gain_db, -30.0, 30.0))
+        # --- tempo: dead-zone + clamp only ---
+        if abs(tempo - 1.0) < 0.008:
+            tempo = 1.0
+        self.r_t = float(np.clip(tempo, 0.85, 1.18))
+        # --- gain: baseline-correct a constant offset, then relative ---
         self.n_remote += 1
-        # learn constant offsets once past the count-in region, then drift slowly
         if 30 <= self.n_remote <= 70:
             a = 0.10
         elif self.n_remote > 70:
@@ -53,14 +57,9 @@ class GhostPlayer:
             a = 0.0
         if a:
             self.ema_db += a * (gain_db - self.ema_db)
-            self.ema_r += a * (tempo - self.ema_r)
         corr_db = gain_db - self.ema_db
-        corr_r = tempo / max(self.ema_r, 1e-6)
         if abs(corr_db) < 1.0:
             corr_db = 0.0
-        if abs(corr_r - 1.0) < 0.008:
-            corr_r = 1.0
-        self.r_t = float(np.clip(corr_r, 0.85, 1.18))
         self.g_t = float(10.0 ** (np.clip(corr_db, -12.0, 12.0) / 20.0))
 
     def finished(self):
